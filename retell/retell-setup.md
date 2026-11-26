@@ -58,6 +58,7 @@ Update `prospect_outcome` so its options are:
 - `referral_given`
 - `info_requested`
 - `do_not_call`
+- `interested` also covers a prospect (or receptionist) who agreed to a call from a person on our team instead of Sarah. Never use `callback_requested` for that, because it makes Sarah call back herself.
 - `no_meaningful_conversation` (also use this for voicemail, IVR, a receptionist who didn't connect, and silence)
 
 Add these new text fields, filled in only when they apply:
@@ -78,7 +79,8 @@ Success means a demo was booked, and nothing else. Edit the **Call Successful** 
 These are as configured in August and don't need changing:
 - User speaks first.
 - Hang up on voicemail.
-- End call after 15 seconds of silence, with one reminder.
+- Reminder message after about 3 seconds of silence, at most 2 reminders (so Sarah speaks into a silent pickup; the prompt keeps her quiet while she's on hold).
+- End call after 30 seconds of silence (was 15; 15 cut off people who answer and wait).
 - Maximum call duration limit.
 - Webhook URL set to `<RAILWAY_URL>/retell-webhook`, with the call_started, call_ended and call_analyzed events.
 
