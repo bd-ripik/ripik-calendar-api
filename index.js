@@ -21,6 +21,7 @@ const { resolveTimeZone } = require("./lib/timezones");
 const { summarizeCalls, warnings, renderSummaryPage, personLine } = require("./lib/dailySummary");
 const { callDetails, reportRow, toCsv } = require("./lib/callReport");
 const { leadsFromCsv } = require("./lib/leads");
+const { isAllowedDestination, doNotDialFromEnv, parsePhoneList } = require("./lib/dialGuard");
 const { defaultCallbackTime, parseCallbackTime, leadVariables, leadTimeZone, followUpWindow, retryPlan, continueChain, firstDelayMs, nextDelayMs: nextRetryDelayMs, retryContext } = require("./lib/followUp");
 const { pickFreeSlots, pickAround, combineAvailability, isPlausibleEmail, formatSlot } = require("./lib/booking");
 
@@ -63,7 +64,9 @@ const CONFIG = {
     .split(",")
     .map(s => s.trim().toLowerCase())
     .filter(Boolean),
-  retryWindow: retryWindowFromEnv()
+  retryWindow: retryWindowFromEnv(),
+  // Internal numbers that must never be dialled (comma-separated E.164).
+  doNotDial: doNotDialFromEnv()
 };
 
 const app = express();
@@ -587,6 +590,63 @@ app.post("/add-dnd", requireRetell, async (req, res) => {
   }
 });
 
+// Bulk do-not-dial list: numbers worked by the human caller, back-pocket
+// numbers and people who asked not to be called. Token-protected like the
+// reports. POST JSON { phones: [...] or "a,b,c", reason: "..." }.
+// Every listed number is added to dnd_numbers and its pending callbacks and
+// retries are cancelled, so the backend never dials it again.
+app.get("/dnd/count", async (req, res) => {
+  if (!reportTokenOk(req.query.token)) return res.status(404).send("Not found");
+  try {
+    const { rows } = await pool.query(
+      `SELECT COALESCE(reason, '') AS reason, count(*)::int AS n FROM dnd_numbers GROUP BY 1 ORDER BY 2 DESC`
+    );
+    res.json({ total: rows.reduce((a, r) => a + r.n, 0), by_reason: rows });
+  } catch (err) {
+    console.error("DND count error:", err);
+    res.status(500).send("Could not read the do-not-dial list.");
+  }
+});
+
+app.post("/dnd/upload", async (req, res) => {
+  if (!reportTokenOk(req.query.token)) return res.status(404).send("Not found");
+  try {
+    const { phones, rejected } = parsePhoneList(req.body?.phones);
+    const reason = String(req.body?.reason || "Bulk do-not-dial list").slice(0, 200);
+    if (!phones.length) return res.status(400).json({ success: false, error: "No valid phone numbers.", rejected });
+
+    const added = await pool.query(
+      `INSERT INTO dnd_numbers (phone, reason)
+       SELECT p, $2 FROM unnest($1::text[]) AS p
+       ON CONFLICT (phone) DO NOTHING`,
+      [phones, reason]
+    );
+    const callbacks = await pool.query(
+      `UPDATE callbacks SET status = 'cancelled', updated_at = NOW()
+       WHERE phone = ANY($1) AND status IN ('pending', 'dialing')`,
+      [phones]
+    );
+    const retries = await pool.query(
+      `UPDATE call_retries SET status = 'cancelled', next_retry_time = NULL, updated_at = NOW()
+       WHERE phone = ANY($1) AND status IN ('pending', 'processing', 'waiting_result', 'paused')`,
+      [phones]
+    );
+    console.log("DND BULK UPLOAD:", { received: phones.length, added: added.rowCount, callbacks: callbacks.rowCount, retries: retries.rowCount });
+    res.json({
+      success: true,
+      received: phones.length,
+      added: added.rowCount,
+      already_listed: phones.length - added.rowCount,
+      cancelled_callbacks: callbacks.rowCount,
+      cancelled_retries: retries.rowCount,
+      rejected
+    });
+  } catch (err) {
+    console.error("DND bulk upload error:", err);
+    res.status(500).json({ success: false, error: "Could not update the do-not-dial list." });
+  }
+});
+
 // =========================================================
 // Requested callbacks
 // =========================================================
@@ -647,6 +707,8 @@ async function placeCall({ phone, name, purpose, retryType, variables }) {
 
   const to = normalizePhone(phone);
   if (!to) return { blocked: true, reason: "invalid_phone" };
+  if (!isAllowedDestination(to)) return { blocked: true, reason: "non_us_number" };
+  if (CONFIG.doNotDial.has(to)) return { blocked: true, reason: "internal_number" };
 
   if (await isDnd(to)) return { blocked: true, reason: "dnd" };
 
