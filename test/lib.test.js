@@ -212,7 +212,7 @@ test("retryPlan follows the day-1 rules", () => {
   assert.equal(nextDelayMs("hung_up", 1), null);
   assert.equal(nextDelayMs("standard", 1), 24 * 3600e3);
   assert.equal(nextDelayMs("standard", 2), null);
-  assert.equal(nextDelayMs("voicemail", 1), 72 * 3600e3);
+  assert.equal(nextDelayMs("voicemail", 1), null);
 });
 
 test("follow-ups keep lead details and use the prospect's own hours", () => {
@@ -283,4 +283,27 @@ test("leads CSV parsing and default callback time", () => {
   assert.equal(defaultCallbackTime(new Date("2026-11-12T13:31:00Z"), "America/New_York").toISOString(), "2026-11-13T14:00:00.000Z");
   // Fri 3:10 PM Central -> Mon 3:15 PM Central.
   assert.equal(defaultCallbackTime(new Date("2026-11-13T21:10:00Z"), "America/Chicago").toISOString(), "2026-11-16T21:15:00.000Z");
+});
+
+const { isAllowedDestination, doNotDialFromEnv, parsePhoneList } = require("../lib/dialGuard");
+
+test("dial guard only allows US/Canada numbers", () => {
+  assert.equal(isAllowedDestination("+13128993097"), true);
+  assert.equal(isAllowedDestination("+919930580442"), false);
+  assert.equal(isAllowedDestination("+4420712345678"), false);
+  assert.equal(isAllowedDestination("+1312899309"), false);
+  assert.equal(isAllowedDestination(null), false);
+});
+
+test("DO_NOT_DIAL env and phone lists are normalized", () => {
+  const set = doNotDialFromEnv("+1 (628) 219-2770, 4472261059;+919930580442");
+  assert.equal(set.has("+16282192770"), true);
+  assert.equal(set.has("+14472261059"), true);
+  assert.equal(set.has("+919930580442"), true);
+  assert.equal(doNotDialFromEnv("").size, 0);
+
+  const { phones, rejected } = parsePhoneList("+13128993097\n312-899-3097, 12345, 4155550000");
+  assert.deepEqual(phones, ["+13128993097", "+14155550000"]);
+  assert.deepEqual(rejected, ["12345"]);
+  assert.deepEqual(parsePhoneList(["+13128993097", ""]).phones, ["+13128993097"]);
 });
