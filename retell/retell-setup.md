@@ -118,3 +118,10 @@ After a returned call, the server never starts a retry chain. Unless the call se
 
 After uploading a campaign CSV to Retell, upload the same file at
 `https://<railway-domain>/leads/upload?token=<REPORT_TOKEN>` so follow-ups, callbacks and the call report know each lead's name, company and industry.
+
+## Retries: at most 3 tries per number, voicemail only on the first call (15 Dec 2026)
+
+- **Retry agent:** "Ripik.ai Outbound - Retry (hang up on voicemail)" (`agent_947326e070fbfba231d0c96600`, published V0) is a copy of Sarah V63 whose Voicemail Response is **Hang up if reaching voicemail**. Automatic retries are placed with `override_agent_id` = this agent, so a voicemail is left only on the first call (the Retell campaign call). Whenever the main Sarah prompt changes, paste it into this copy too and publish.
+- **Railway variables:** `RETELL_RETRY_AGENT_ID=agent_947326e070fbfba231d0c96600`, `RETELL_RETRY_AGENT_VERSION=0`, `MAX_CALLS_PER_NUMBER=3`, `ATTEMPT_WINDOW_DAYS=60`.
+- **Retry plan:** no answer: +2 h, then +1 day (3 calls in all). Voicemail: one more try 1 day later (was two). Hung up: one try 3 days later. Every automatic retry is skipped once the number has had 3 calls (all sources) in the last 60 days.
+- **Call lists:** never put a number with 3 or more calls in the last 60 days on a new campaign. Re-dial campaigns of old numbers use the retry agent, not the main one.
