@@ -36,8 +36,14 @@ const CONFIG = {
   // local testing.
   requireSignature: process.env.REQUIRE_RETELL_SIGNATURE !== "false",
   // Automatic retries are skipped once a number has had this many calls in
-  // the last 7 days (all sources, including Retell batch calls).
-  maxCallsPerNumber7d: Number(process.env.MAX_CALLS_PER_NUMBER_7D || 3),
+  // the last ATTEMPT_WINDOW_DAYS days (all sources, including Retell batch
+  // calls). Default: 3 calls in 60 days, so a number gets at most 3 tries.
+  maxCallsPerNumber: Number(process.env.MAX_CALLS_PER_NUMBER || process.env.MAX_CALLS_PER_NUMBER_7D || 3),
+  attemptWindowDays: Number(process.env.ATTEMPT_WINDOW_DAYS || 60),
+  // Optional: agent used for automatic retries. It is a copy of Sarah that
+  // hangs up on voicemail, so a voicemail is left only on the first call.
+  retryAgentId: process.env.RETELL_RETRY_AGENT_ID || "",
+  retryAgentVersion: process.env.RETELL_RETRY_AGENT_VERSION,
   // Demo slots offered when the requested time is busy (prospect local time).
   demoHoursStart: Number(process.env.DEMO_HOURS_START || 9),
   demoHoursEnd: Number(process.env.DEMO_HOURS_END || 19),
@@ -718,17 +724,17 @@ async function placeCall({ phone, name, purpose, retryType, variables }) {
   if (purpose === "retry" && retryType !== "demo_recovery") {
     const { rows } = await pool.query(
       `SELECT
-         count(*) FILTER (WHERE created_at > NOW() - INTERVAL '7 days') AS recent_calls,
+         count(*) FILTER (WHERE created_at > NOW() - make_interval(days => $2::int)) AS recent_calls,
          count(*) FILTER (
            WHERE created_at > NOW() - INTERVAL '30 days'
              AND prospect_outcome IS NOT NULL
              AND prospect_outcome <> 'no_meaningful_conversation'
          ) AS conversations
        FROM call_log WHERE phone = $1`,
-      [to]
+      [to, CONFIG.attemptWindowDays]
     );
     if (Number(rows[0].conversations) > 0) return { blocked: true, reason: "already_spoke" };
-    if (Number(rows[0].recent_calls) >= CONFIG.maxCallsPerNumber7d) return { blocked: true, reason: "attempt_cap" };
+    if (Number(rows[0].recent_calls) >= CONFIG.maxCallsPerNumber) return { blocked: true, reason: "attempt_cap" };
   }
 
   const response = await fetch("https://api.retellai.com/v2/create-phone-call", {
@@ -740,6 +746,15 @@ async function placeCall({ phone, name, purpose, retryType, variables }) {
     body: JSON.stringify({
       from_number: process.env.RETELL_FROM_NUMBER,
       to_number: to,
+      // Retries go to the copy of Sarah that hangs up on voicemail.
+      ...(purpose === "retry" && retryType !== "demo_recovery" && CONFIG.retryAgentId
+        ? {
+            override_agent_id: CONFIG.retryAgentId,
+            ...(CONFIG.retryAgentVersion !== undefined && CONFIG.retryAgentVersion !== ""
+              ? { override_agent_version: Number(CONFIG.retryAgentVersion) }
+              : {})
+          }
+        : {}),
       retell_llm_dynamic_variables: {
         prospect_name: name || "",
         callback_phone: to,
@@ -1459,7 +1474,7 @@ async function processDueRetries() {
            AND next_retry_time <= NOW()
            AND (
              (retry_type = 'demo_recovery' AND retry_count < 1)
-             OR (retry_type = 'voicemail' AND retry_count < 2)
+             OR (retry_type = 'voicemail' AND retry_count < 1)
              OR (COALESCE(retry_type, 'standard') = 'standard' AND retry_count < 2)
              OR (retry_type = 'hung_up' AND retry_count < 1)
            )
